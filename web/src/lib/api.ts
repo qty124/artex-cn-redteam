@@ -1534,6 +1534,26 @@ export const api = {
       errors: string[] | null;
     }>("/sync/scopesentry/sync", body),
 
+  // ---- FOFA asset sync ----
+  fofaStatus: () => get<{ configured: boolean; reachable: boolean; email?: string }>("/sync/fofa/status"),
+  fofaDatasource: (body: { email?: string; key?: string }) =>
+    post<{ configured: boolean; email?: string }>("/sync/fofa/datasource", body),
+  fofaQuery: (body: { query: string; size?: number }) =>
+    post<{
+      total: number;
+      mode: string;
+      rows: { host: string; ip: string; port: string; protocol: string; domain: string; title: string; server: string }[];
+    }>("/sync/fofa/query", body),
+  fofaSync: (body: { query: string; size?: number }) =>
+    post<{
+      synced: Record<string, number>;
+      total: number;
+      imported: number;
+      truncated: boolean;
+      warnings: string[] | null;
+      errors: string[] | null;
+    }>("/sync/fofa/sync", body),
+
   // ---- skills (file system) ----
   skills: () => get<{ skills: SkillItem[] }>("/skills").then((r) => arr(r.skills)),
   createSkill: (s: {

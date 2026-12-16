@@ -44,9 +44,13 @@ export default function AssetSyncPage() {
       <Tabs defaultValue="scopesentry">
         <TabsList>
           <TabsTrigger value="scopesentry">ScopeSentry</TabsTrigger>
+          <TabsTrigger value="fofa">FOFA</TabsTrigger>
         </TabsList>
         <TabsContent value="scopesentry" className="mt-4">
           <ScopeSentryPanel />
+        </TabsContent>
+        <TabsContent value="fofa" className="mt-4">
+          <FofaPanel />
         </TabsContent>
       </Tabs>
     </div>
@@ -493,6 +497,223 @@ function SyncResult({ result }: { result: Awaited<ReturnType<typeof api.ssSync>>
           {result.errors.length > 20 && <li>{t("… {count} errors in total", { count: result.errors.length })}</li>}
         </ul>
       )}
+    </div>
+  );
+}
+
+// ── FOFA data source ───────────────────────────────────────────────────────────────────
+
+type FofaStatus = {
+  configured: boolean;
+  reachable: boolean;
+  email?: string;
+};
+
+type FofaRow = {
+  host: string;
+  ip: string;
+  port: string;
+  protocol: string;
+  domain: string;
+  title: string;
+  server: string;
+};
+
+type FofaSyncResult = {
+  synced: Record<string, number>;
+  total: number;
+  imported: number;
+  truncated: boolean;
+  warnings?: string[] | null;
+  errors?: string[] | null;
+};
+
+function FofaPanel() {
+  const [status, setStatus] = React.useState<FofaStatus | null>(null);
+  const [loadingStatus, setLoadingStatus] = React.useState(true);
+  const [email, setEmail] = React.useState("");
+  const [key, setKey] = React.useState("");
+  const [query, setQuery] = React.useState("");
+  const [busy, setBusy] = React.useState(false);
+  const [rows, setRows] = React.useState<FofaRow[]>([]);
+  const [total, setTotal] = React.useState(0);
+  const [result, setResult] = React.useState<FofaSyncResult | null>(null);
+
+  const loadStatus = React.useCallback(() => {
+    setLoadingStatus(true);
+    api
+      .fofaStatus()
+      .then(setStatus)
+      .catch((e) => toast.error(t("Failed to read FOFA status: {error}", { error: e.message })))
+      .finally(() => setLoadingStatus(false));
+  }, []);
+
+  React.useEffect(() => {
+    loadStatus();
+  }, [loadStatus]);
+  React.useEffect(() => {
+    if (status?.email) setEmail(status.email);
+  }, [status?.email]);
+
+  const save = async () => {
+    setBusy(true);
+    try {
+      const r = await api.fofaDatasource({ email: email.trim(), key: key.trim() });
+      toast.success(r.configured ? t("FOFA account saved") : t("FOFA key not set"));
+      setKey("");
+      loadStatus();
+    } catch (e) {
+      toast.error(t("Save failed: {error}", { error: (e as Error).message }));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const preview = async () => {
+    if (!query.trim()) return toast.error(t("Please enter a FOFA query"));
+    setBusy(true);
+    try {
+      const r = await api.fofaQuery({ query: query.trim(), size: 100 });
+      setRows(r.rows ?? []);
+      setTotal(r.total ?? 0);
+      setResult(null);
+    } catch (e) {
+      toast.error(t("Query failed: {error}", { error: (e as Error).message }));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const runSync = async () => {
+    if (!query.trim()) return toast.error(t("Please enter a FOFA query"));
+    setBusy(true);
+    try {
+      const r = await api.fofaSync({ query: query.trim(), size: 1000 });
+      setResult(r);
+      toast.success(t("Imported {count} FOFA rows", { count: r.imported }));
+    } catch (e) {
+      toast.error(t("Sync failed: {error}", { error: (e as Error).message }));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="space-y-4">
+      <Card>
+        <CardHeader className="flex flex-row items-center justify-between">
+          <CardTitle className="flex items-center gap-2 text-base">
+            <PlugZapIcon className="size-4" /> {t("FOFA data source")}
+            <Badge variant={status?.configured ? "default" : "outline"}>
+              {loadingStatus
+                ? t("Loading")
+                : status?.configured
+                  ? status.reachable
+                    ? t("Ready")
+                    : t("Configured")
+                  : t("Not configured")}
+            </Badge>
+          </CardTitle>
+          <Button variant="ghost" size="sm" onClick={loadStatus} disabled={loadingStatus}>
+            <RefreshCwIcon className={loadingStatus ? "size-4 animate-spin" : "size-4"} /> {t("Refresh")}
+          </Button>
+        </CardHeader>
+        <CardContent className="space-y-3">
+          <div className="grid gap-3 md:grid-cols-2">
+            <div className="space-y-1.5">
+              <Label>{t("FOFA email")}</Label>
+              <Input placeholder="name@example.com" value={email} onChange={(e) => setEmail(e.target.value)} />
+            </div>
+            <div className="space-y-1.5">
+              <Label>{t("FOFA API key (leave empty to keep the current value)")}</Label>
+              <Input type="password" placeholder="fofa key" value={key} onChange={(e) => setKey(e.target.value)} />
+            </div>
+          </div>
+          <Button onClick={save} disabled={busy}>
+            {t("Save FOFA account")}
+          </Button>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle className="text-base">{t("FOFA search & import")}</CardTitle>
+        </CardHeader>
+        <CardContent className="space-y-3">
+          <div className="flex flex-col gap-2 md:flex-row">
+            <Input
+              placeholder='domain="example.com" && port="443"'
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              className="flex-1 font-mono"
+            />
+            <Button onClick={preview} disabled={busy || !status?.configured}>
+              <SearchIcon className="size-4" /> {t("Preview")}
+            </Button>
+            <Button onClick={runSync} disabled={busy || !status?.configured}>
+              <DownloadIcon className="size-4" /> {t("Import assets")}
+            </Button>
+          </div>
+          {rows.length > 0 && (
+            <div className="space-y-2">
+              <p className="text-muted-foreground text-sm">
+                {t("Preview {rows} rows out of {total}", { rows: rows.length, total })}
+              </p>
+              <div className="max-h-80 overflow-auto">
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>host</TableHead>
+                      <TableHead>ip</TableHead>
+                      <TableHead>port</TableHead>
+                      <TableHead>protocol</TableHead>
+                      <TableHead>title</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {rows.map((r, i) => (
+                      <TableRow key={`${r.host}:${r.port}:${i}`}>
+                        <TableCell className="font-mono text-xs">{r.host}</TableCell>
+                        <TableCell className="font-mono text-xs">{r.ip}</TableCell>
+                        <TableCell>{r.port}</TableCell>
+                        <TableCell>{r.protocol}</TableCell>
+                        <TableCell className="max-w-[20rem] truncate">{r.title}</TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              </div>
+            </div>
+          )}
+          {result && (
+            <div className="space-y-1 text-sm">
+              <p>{t("Imported {count} rows (FOFA total {total})", { count: result.imported, total: result.total })}</p>
+              <p className="text-muted-foreground">
+                {Object.entries(result.synced)
+                  .map(([k, v]) => `${k}: ${v}`)
+                  .join(" · ")}
+              </p>
+              {result.truncated && (
+                <p className="text-amber-600 dark:text-amber-500">{t("The result was truncated at the size cap")}</p>
+              )}
+              {result.warnings && result.warnings.length > 0 && (
+                <ul className="list-inside list-disc text-amber-600 dark:text-amber-500">
+                  {result.warnings.map((wm) => (
+                    <li key={wm}>{wm}</li>
+                  ))}
+                </ul>
+              )}
+              {result.errors && result.errors.length > 0 && (
+                <ul className="list-inside list-disc text-destructive">
+                  {result.errors.slice(0, 20).map((em) => (
+                    <li key={em}>{em}</li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          )}
+        </CardContent>
+      </Card>
     </div>
   );
 }

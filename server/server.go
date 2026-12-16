@@ -1130,6 +1130,10 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "GET /api/sync/scopesentry/projects", perm.Authenticated, s.syncSSProjects)
 	s.handle(mux, "GET /api/sync/scopesentry/tasks", perm.Authenticated, s.syncSSTasks)
 	s.handle(mux, "POST /api/sync/scopesentry/sync", perm.Authenticated, s.syncSSRun)
+	s.handle(mux, "GET /api/sync/fofa/status", perm.Authenticated, s.syncFofaStatus)
+	s.handle(mux, "POST /api/sync/fofa/datasource", perm.Authenticated, s.syncFofaDatasource)
+	s.handle(mux, "POST /api/sync/fofa/query", perm.Authenticated, s.syncFofaQuery)
+	s.handle(mux, "POST /api/sync/fofa/sync", perm.Authenticated, s.syncFofaRun)
 	// Skill CRUD (filesystem)
 	s.handle(mux, "GET /api/skills", perm.Authenticated, s.fsListSkills)
 	s.handle(mux, "POST /api/skills", perm.Authenticated, s.fsCreateSkill)
@@ -2936,6 +2940,9 @@ func (s *Server) findingsExport(w http.ResponseWriter, r *http.Request) {
 	case "md-single":
 		setDownload("text/markdown; charset=utf-8", "findings-"+stamp+".md")
 		_, _ = w.Write([]byte(report.FindingsMarkdown(fs, now)))
+	case "src-md":
+		setDownload("text/markdown; charset=utf-8", "src-report-"+stamp+".md")
+		_, _ = w.Write([]byte(report.SRCReport(fs, now)))
 	case "md-zip":
 		path := filepath.Join(stage, "findings.zip")
 		if err := buildFindingsEvidenceZip(path, fs, stage, now); err != nil {
