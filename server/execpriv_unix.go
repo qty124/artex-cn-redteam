@@ -621,8 +621,19 @@ func shareOpenedExecEntry(f *os.File, gid int) error {
 	}
 	if info.Mode().IsRegular() {
 		st, ok := info.Sys().(*syscall.Stat_t)
-		if !ok || st.Nlink > 1 {
+		if !ok {
 			return fmt.Errorf("refusing to share a file with another hard link")
+		}
+		if st.Nlink > 1 {
+			// A file with several hard links (a package tree an agent extracted
+			// from .deb archives is the common case) must not be chgrp'ed: the
+			// group change would reach every other name for the same inode,
+			// including names outside the run directory. Skipping it keeps the
+			// file root-owned and unreadable by the executor, which is the safe
+			// outcome, and — unlike failing — does not take the whole server
+			// down when an agent leaves such a tree behind.
+			log.Printf("[exec] skipping the shared group for a file with another hard link: %s", f.Name())
+			return nil
 		}
 	}
 	if err := f.Chown(-1, gid); err != nil {
