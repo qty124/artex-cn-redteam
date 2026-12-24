@@ -85,6 +85,9 @@ import {
 } from "./_state/findings-page.reducer";
 
 const FINDING_LIST_PREFERENCE_KEY = "artex_finding_list_preferences";
+// Bumped when the list's default filter changes; preferences saved under an
+// older marker are ignored so the new default takes effect once.
+const FINDING_LIST_VERIFIED_DEFAULT = 1;
 
 function findingGroupKey(group: FindingGroup) {
   return group.task_id === null ? UNASSIGNED_TASK : String(group.task_id);
@@ -197,9 +200,14 @@ export default function FindingsPage() {
         if (parsed.reportState === "all" || FINDING_REPORT_STATES.includes(parsed.reportState as FindingReportState)) {
           restored.reportState = parsed.reportState as "all" | FindingReportState;
         }
+        // A preference saved before the list defaulted to verified-only would
+        // silently keep showing unverified findings. Honour it only when the
+        // stored preference carries the current marker; older ones fall back to
+        // the default so the first load after this change is clean.
         if (
-          parsed.verificationStatus === "all" ||
-          VERIFICATION_STATUSES.includes(parsed.verificationStatus as VerificationStatus)
+          (parsed as { verifiedOnlyDefault?: unknown }).verifiedOnlyDefault === FINDING_LIST_VERIFIED_DEFAULT &&
+          (parsed.verificationStatus === "all" ||
+            VERIFICATION_STATUSES.includes(parsed.verificationStatus as VerificationStatus))
         ) {
           restored.verificationStatus = parsed.verificationStatus as "all" | VerificationStatus;
         }
@@ -224,7 +232,7 @@ export default function FindingsPage() {
     if (!preferencesHydrated) return;
     setLocalStorageValue(
       FINDING_LIST_PREFERENCE_KEY,
-      JSON.stringify({ view, severity, status, reportState, verificationStatus, vulnclass, task, sort }),
+      JSON.stringify({ view, severity, status, reportState, verificationStatus, vulnclass, task, sort, verifiedOnlyDefault: FINDING_LIST_VERIFIED_DEFAULT }),
     );
   }, [preferencesHydrated, reportState, severity, sort, status, task, verificationStatus, view, vulnclass]);
 

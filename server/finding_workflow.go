@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log"
 	"strconv"
+	"strings"
 
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
@@ -150,6 +151,58 @@ func (s *Server) agentFindingTrafficAccess(ctx context.Context, id int64, write 
 		}
 	}
 	return nil
+}
+
+// toolRetractFinding deletes a finding the caller's task registered, for the case
+// where later work disproved it (the PoC no longer reproduces, the impact turned
+// out to be unreachable, the "vulnerability" was a benign behaviour of the
+// target). Retraction is a delete: the finding row and its exploration node are
+// removed, so a disproved candidate stops polluting the list, the report and the
+// score. The reason and the disproving evidence are written to the server log
+// before the delete, so the trail survives.
+//
+// Only the owning task may retract: an inherited finding stays read-only, and a
+// caller without a task context fails closed.
+func (s *Server) toolRetractFinding() actool.CoreTool {
+	return wrTool("retract_finding",
+		"Delete a finding you registered earlier because later work DISPROVED it — the PoC no longer reproduces, the impact turned out to be unreachable, or the behaviour is benign by design. Pass the standalone finding record ID (the finding_id field of list_task_findings / get_task_node_detail, not the exploration node id). Retraction removes the finding from the list and the report permanently; it is not a way to drop a finding you merely failed to verify — for that, record a negative fact instead. Use it as soon as you have the disproving evidence, so the list only ever holds candidates that still stand.",
+		objSchema(map[string]any{
+			"finding_id": map[string]any{"type": "integer", "description": "standalone finding record ID (the finding_id field, not the exploration node id)"},
+			"reason":     strParam("one sentence: what disproved it"),
+			"evidence":   strParam("the disproving observation, copied verbatim from a tool output: the request/response or command output that kills the candidate"),
+		}, "finding_id", "reason", "evidence"),
+		func(ctx context.Context, raw json.RawMessage) (actool.Result, error) {
+			var a struct {
+				FindingID int64  `json:"finding_id"`
+				Reason    string `json:"reason"`
+				Evidence  string `json:"evidence"`
+			}
+			if err := json.Unmarshal(raw, &a); err != nil {
+				return actool.Errorf("invalid arguments: " + err.Error()), nil
+			}
+			if a.FindingID <= 0 {
+				return actool.Errorf("finding_id must be the standalone finding record ID"), nil
+			}
+			if strings.TrimSpace(a.Reason) == "" || strings.TrimSpace(a.Evidence) == "" {
+				return actool.Errorf("reason and evidence are both required: a retraction without the disproving evidence is indistinguishable from hiding a result"), nil
+			}
+			f, err := s.m.pg.GetFinding(a.FindingID)
+			if err != nil {
+				return actool.Errorf(err.Error()), nil
+			}
+			if f == nil {
+				return actool.Errorf(fmt.Sprintf("no finding with id=%d", a.FindingID)), nil
+			}
+			if err := s.findingReportWritableByCaller(ctx, f); err != nil {
+				return actool.Errorf(err.Error()), nil
+			}
+			log.Printf("[retract] task=%d finding=%d severity=%s verification=%s reason=%q evidence=%q",
+				f.TaskID, f.ID, f.Severity, f.VerificationStatus, a.Reason, a.Evidence)
+			if _, err := s.m.pg.DeleteFinding(f.ID); err != nil {
+				return actool.Errorf("retraction failed: " + err.Error()), nil
+			}
+			return actool.Text(fmt.Sprintf("finding %d retracted and deleted (was %s / %s). Reason: %s", f.ID, f.Severity, f.VerificationStatus, a.Reason)), nil
+		})
 }
 
 // findingCallerTaskIDs returns the task ids the current tool call may act for:

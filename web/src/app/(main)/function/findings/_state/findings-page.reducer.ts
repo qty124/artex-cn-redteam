@@ -239,7 +239,10 @@ export function createInitialFindingsPageState(): FindingsPageState {
       severity: "all",
       status: "all",
       reportState: "all",
-      verificationStatus: "all",
+      // Default to verified only: a finding the platform could not confirm is
+      // not a result, and a list full of them is what makes the work look like
+      // noise. The filter control still offers "all" for triage.
+      verificationStatus: "verified",
       vulnclass: "all",
       task: "all",
       sort: "severity",

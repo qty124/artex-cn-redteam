@@ -83,6 +83,7 @@ func (s *Server) orchestrationTools() []actool.CoreTool {
 		s.toolSearchWorkerTraces(),
 		s.toolGetTaskNodeDetail(),
 		s.toolUpdateFindingReport(),
+		s.toolRetractFinding(),
 		s.toolGetFindingTraffic(),
 		s.toolBindFindingTraffic(),
 	}
@@ -589,6 +590,27 @@ func (s *Server) deriveTaskStatus(t *Task) string {
 // orchestrationToolSeeds seeds the cross-task tools into the tools table so they
 // are bindable per-agent (default: bound to nobody — opt-in for orchestration
 // agents). First-insert only, like the traffic seeds.
+// seedRetractFindingBinding binds retract_finding to the agents that register
+// findings (worker, planner) plus the platform agent, once. A finding an agent
+// disproved must be removable by that same agent; leaving it to the operator
+// only is what keeps disproved candidates in the list.
+func (s *Server) seedRetractFindingBinding() {
+	const flag = "retract_finding_binding_v1"
+	if v, _, _ := s.m.pg.GetSetting(flag); v == "true" {
+		return
+	}
+	if err := s.m.pg.AddAgentToToolBinding("worker", []string{"retract_finding"}); err != nil {
+		log.Printf("[retract] worker binding failed: %v", err)
+		return
+	}
+	if err := s.m.pg.AddAgentToToolBinding("planner", []string{"retract_finding"}); err != nil {
+		log.Printf("[retract] planner binding failed: %v", err)
+		return
+	}
+	_ = s.m.pg.AddAgentToToolBinding("auto", []string{"retract_finding"})
+	_ = s.m.pg.SetSetting(flag, "true")
+}
+
 func (s *Server) seedOrchestrationTools() {
 	// task-op + platform tools default-bind to the built-in Auto agent (it exists to
 	// operate the platform). SeedTool takes effect on first insert; rows already seeded in old DBs get the binding backfilled by seedAutoDefaultBindings.
@@ -625,12 +647,14 @@ func (s *Server) seedOrchestrationTools() {
 	s.seedTaskCredentialBindings() // save/list_task_credential onto worker + pentest (one-time, #3)
 	s.healListTaskCredentialsSchema()
 	s.seedAutoReportFindingBinding()
+	s.seedRetractFindingBinding()
 	s.unbindGoalMetDefault()
 	s.reseedGoalsPrompt()             // goals prompt gains the "extract operation constraints" step → old DBs append a new default version (one-time)
 	s.reseedMainAgentPrompt()         // mainagent prompt updated to orchestration-only (no shell/file/HTTP tools) → old DBs append a new default version (one-time)
 	s.reseedAutoPrompt()              // auto prompt hardened with explicit spawn_task(seed_first_intent=true) dispatch rules (one-time)
 	s.reseedPlannerPrompt()           // planner prompt: rewrites the "zero intents" justification rules + adds quantitative acceptance checks (one-time)
 	s.reseedWorkerPrompt()            // worker prompt: evidence quotes output lines only, the command goes in detail (one-time)
+	s.reseedWorkerPromptOffensive()  // worker prompt: attack discipline + post-hoc self-check (one-time)
 	s.seedReporterAgent()             // seeds the "report writer" agent + tool bindings + finding trigger (one-time)
 	s.upgradeReporterTriggerMessage() // backfill migration for old DBs: makes the reporter send evidence_version back (one-time)
 	s.seedFindingTrafficTools()       // adds optional evidence params and read-only evidence tools, preserving user config
@@ -941,6 +965,37 @@ func (s *Server) reseedWorkerPrompt() {
 		return
 	}
 	log.Printf("[prompts] worker prompt: appended a new default version (evidence quotes output lines only, the command goes in detail, one-time)")
+}
+
+// reseedWorkerPromptOffensive refreshes the stored worker prompt to the current
+// code default once, for DBs that already ran the earlier reseed. The new
+// default moves the constraints from before the action to after it: the agent
+// is told to work through alternative angles and switch tools instead of
+// stopping at the first environmental failure, and the adversarial self-check
+// no longer blocks a report that is already proven. Scope and the ban on
+// destructive actions stay hard red lines.
+func (s *Server) reseedWorkerPromptOffensive() {
+	const flag = "worker_prompt_offensive_v1"
+	if v, _, _ := s.m.pg.GetSetting(flag); v == "true" {
+		return
+	}
+	defer func() { _ = s.m.pg.SetSetting(flag, "true") }() // attempt only once regardless of outcome
+	a, err := s.m.pg.GetAgentByKey("worker")
+	if err != nil || a == nil {
+		return
+	}
+	tmpl := agent.BuiltinPromptSeeds()["worker"]
+	if tmpl == "" {
+		return
+	}
+	if cur, err := s.m.pg.CurrentPrompt(a.ID); err == nil && cur == tmpl {
+		return // fresh DB: the latest default is already stored
+	}
+	if _, err := s.m.pg.ResetPromptToDefault(a.ID, tmpl); err != nil {
+		log.Printf("[prompts] failed to refresh worker prompt to the offensive default: %v", err)
+		return
+	}
+	log.Printf("[prompts] worker prompt: appended a new default version (attack discipline, self-check no longer blocks a proven report)")
 }
 
 // reporterToolCallMessage must unconditionally require reading get_finding_traffic once before writing the report.
