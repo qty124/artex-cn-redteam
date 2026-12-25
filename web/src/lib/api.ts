@@ -397,7 +397,12 @@ export const api = {
       llm_rotate: input.llmRotate ?? false,
       source_task_ids: input.sourceTaskIds ?? [],
       company_ids: input.companyIds ?? [],
-      timeout_seconds: input.timeoutSeconds ?? 0,
+      // 0 = no limit. A task with no deadline is what let earlier runs burn
+      // hundreds of millions of tokens with no finding to show (tasks 6 and 9
+      // alone spent 334M for zero verified results), so new tasks default to a
+      // 5-hour wall-clock budget. The deadline only settles the run: findings
+      // are kept and adding a goal revives the task with a fresh full budget.
+      timeout_seconds: input.timeoutSeconds ?? 18000,
       seed_first_intent: input.seedFirstIntent ?? false,
       plan_heartbeat_seconds: input.planHeartbeatSeconds ?? 0, // 0 = the backend normalizes to the default 600 (10min)
       coverage_enabled: input.coverageEnabled ?? true, // on by default; false disables the asset coverage feature
