@@ -655,6 +655,7 @@ func (s *Server) seedOrchestrationTools() {
 	s.reseedPlannerPrompt()           // planner prompt: rewrites the "zero intents" justification rules + adds quantitative acceptance checks (one-time)
 	s.reseedWorkerPrompt()            // worker prompt: evidence quotes output lines only, the command goes in detail (one-time)
 	s.reseedWorkerPromptOffensive()  // worker prompt: attack discipline + post-hoc self-check (one-time)
+	s.reseedDepthPrompts()          // worker+planner prompt: depth bar and extraction target (one-time)
 	s.seedReporterAgent()             // seeds the "report writer" agent + tool bindings + finding trigger (one-time)
 	s.upgradeReporterTriggerMessage() // backfill migration for old DBs: makes the reporter send evidence_version back (one-time)
 	s.seedFindingTrafficTools()       // adds optional evidence params and read-only evidence tools, preserving user config
@@ -996,6 +997,38 @@ func (s *Server) reseedWorkerPromptOffensive() {
 		return
 	}
 	log.Printf("[prompts] worker prompt: appended a new default version (attack discipline, self-check no longer blocks a proven report)")
+}
+
+// reseedDepthPrompts refreshes the stored worker and planner prompts to the
+// current code default once, for DBs that already ran the earlier reseeds.
+// The new default raises the depth bar: a finding is what the agent extracted,
+// not what it triggered (POE L3 = real data out is the floor), and every planned
+// intent must name the data it is expected to pull.
+func (s *Server) reseedDepthPrompts() {
+	const flag = "depth_prompt_v1"
+	if v, _, _ := s.m.pg.GetSetting(flag); v == "true" {
+		return
+	}
+	defer func() { _ = s.m.pg.SetSetting(flag, "true") }() // attempt only once regardless of outcome
+	seeds := agent.BuiltinPromptSeeds()
+	for _, key := range []string{"worker", "planner"} {
+		a, err := s.m.pg.GetAgentByKey(key)
+		if err != nil || a == nil {
+			continue
+		}
+		tmpl := seeds[key]
+		if tmpl == "" {
+			continue
+		}
+		if cur, err := s.m.pg.CurrentPrompt(a.ID); err == nil && cur == tmpl {
+			continue // fresh DB: the latest default is already stored
+		}
+		if _, err := s.m.pg.ResetPromptToDefault(a.ID, tmpl); err != nil {
+			log.Printf("[prompts] failed to refresh %s prompt to the depth default: %v", key, err)
+			continue
+		}
+		log.Printf("[prompts] %s prompt: appended a new default version (depth bar / extraction target)", key)
+	}
 }
 
 // reporterToolCallMessage must unconditionally require reading get_finding_traffic once before writing the report.
