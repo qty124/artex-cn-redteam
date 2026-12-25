@@ -32,46 +32,75 @@ func deferredSystem(sysText string, def DeferredInfo) (system []string, boundary
 	return system, boundary
 }
 
-// skillIndexMax bounds the names-only skill index. Skills are meant to be few and
-// short-named; the bound only exists so an agent with a hundred skills cannot push
-// its own instructions out of the prompt.
-const skillIndexMax = 1200
+// skillIndexMax bounds the rendered skill index. Each entry is a name plus a
+// short purpose line: a names-only index tells the agent which skills exist but
+// not when to reach for one, which is why the index was almost never used (86
+// invocations across every task so far). The bound still exists so an agent with
+// a hundred skills cannot push its own instructions out of the prompt.
+const skillIndexMax = 3200
 
-// SkillIndexBlock renders the agent's skills as a system-prompt block.
-//
-// The Skill tool's own description already carries the listing, but a description is
-// only read once the model decides to open the tool: on a live run with 36 skills
-// assigned, the agent called Skill zero times across 485 trace records while the
-// listing sat unread in one tool description — a system prompt is what every turn
-// looks at. Names-only keeps it to a few hundred bytes instead of duplicating the
-// descriptions. Returns "" for an agent without skills, so its prompt is unchanged.
-func SkillIndexBlock(names []string) string {
-	if len(names) == 0 {
+// skillDescMax truncates each description to its leading clause. A skill
+// description names the trigger ("when the task is X, call this"); the rest of
+// it is detail the agent gets from the skill itself when it loads it.
+const skillDescMax = 90
+
+// SkillEntry is one line of the skill index: the name the Skill tool takes and
+// the description its SKILL.md declares.
+type SkillEntry struct {
+	Name        string
+	Description string
+}
+
+// firstSentence cuts a description down to what fits in n runes, preferring to
+// stop at the first sentence or clause boundary so the result still reads as a
+// purpose line rather than a truncated fragment.
+func firstSentence(desc string, n int) string {
+	desc = strings.TrimSpace(strings.ReplaceAll(desc, "\n", " "))
+	r := []rune(desc)
+	if len(r) <= n {
+		return desc
+	}
+	cut := r[:n]
+	for i, c := range cut {
+		if c == '。' || c == '；' || c == '.' || c == ';' {
+			if i >= n/3 { // do not cut on a boundary that leaves almost nothing
+				return strings.TrimSpace(string(cut[:i+1]))
+			}
+		}
+	}
+	return strings.TrimSpace(string(cut)) + "…"
+}
+
+// SkillIndexBlock renders the agent's skills as a system-prompt block: one line
+// per skill, "name — purpose". Names alone left the agent unable to tell which
+// skill fits which job; the purpose line is what makes the index actionable.
+func SkillIndexBlock(entries []SkillEntry) string {
+	if len(entries) == 0 {
 		return ""
 	}
-	sorted := append([]string(nil), names...)
-	sort.Strings(sorted)
+	sorted := append([]SkillEntry(nil), entries...)
+	sort.Slice(sorted, func(i, j int) bool { return sorted[i].Name < sorted[j].Name })
 	var b strings.Builder
 	shown := 0
-	for _, n := range sorted {
-		sep := 0
-		if shown > 0 {
-			sep = 2 // ", "
+	for _, e := range sorted {
+		line := "- " + e.Name
+		if d := firstSentence(e.Description, skillDescMax); d != "" {
+			line += " — " + d
 		}
-		if b.Len()+sep+len(n) > skillIndexMax {
+		if b.Len()+len(line)+1 > skillIndexMax {
 			break
 		}
 		if shown > 0 {
-			b.WriteString(", ")
+			b.WriteString("\n")
 		}
-		b.WriteString(n)
+		b.WriteString(line)
 		shown++
 	}
 	tail := ""
 	if hidden := len(sorted) - shown; hidden > 0 {
-		tail = fmt.Sprintf(" (+%d more, all listed in the Skill tool)", hidden)
+		tail = fmt.Sprintf("\n(+%d more, all listed in the Skill tool)", hidden)
 	}
-	return "\n\n**Skills available to you** — before hunting a class of weakness, invoke the matching skill with the Skill tool (`Skill {\"name\": \"<skill>\"}`) and follow its phases; where the skill and your own plan disagree, the skill wins.\n" +
+	return "\n\n**Skills available to you** — before hunting a class of weakness, invoke the matching skill with the Skill tool (`Skill {\"name\": \"<skill>\"}`) and follow its phases; where the skill and your own plan disagree, the skill wins. Each line below is `name — when to use it`:\n" +
 		b.String() + tail
 }
 
