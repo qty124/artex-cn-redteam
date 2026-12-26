@@ -657,6 +657,9 @@ func (s *Server) seedOrchestrationTools() {
 	s.reseedWorkerPromptOffensive()  // worker prompt: attack discipline + post-hoc self-check (one-time)
 	s.reseedDepthPrompts()          // worker+planner prompt: depth bar and extraction target (one-time)
 	s.reseedSeverityPrompt()        // worker prompt: severity by endpoint fact + quick card (one-time)
+	s.reseedSeverityPromptV2()      // worker prompt: pure config is not a finding; control-off values are leads (one-time)
+	s.reseedSeverityPromptV3()      // worker prompt: published-by-design rosters are not findings (one-time)
+	s.reseedSeverityPromptV4()      // worker prompt: a key read must be used before it is reported (one-time)
 	s.seedReporterAgent()             // seeds the "report writer" agent + tool bindings + finding trigger (one-time)
 	s.upgradeReporterTriggerMessage() // backfill migration for old DBs: makes the reporter send evidence_version back (one-time)
 	s.seedFindingTrafficTools()       // adds optional evidence params and read-only evidence tools, preserving user config
@@ -1059,6 +1062,97 @@ func (s *Server) reseedSeverityPrompt() {
 		return
 	}
 	log.Printf("[prompts] worker prompt: appended a new default version (severity by endpoint fact)")
+}
+
+// reseedSeverityPromptV2 refreshes the stored worker prompt once more, for the
+// refined severity card. The first version rated any configuration read as
+// Medium, so an anonymous endpoint returning feature flags and public storage
+// paths kept getting reported. The card now separates configuration that carries
+// business content from pure configuration, and states that a value switching a
+// control off (unlimited SMS codes, a disabled captcha) is a lead to exploit
+// rather than a finding to report.
+func (s *Server) reseedSeverityPromptV2() {
+	const flag = "severity_prompt_v2"
+	if v, _, _ := s.m.pg.GetSetting(flag); v == "true" {
+		return
+	}
+	defer func() { _ = s.m.pg.SetSetting(flag, "true") }() // attempt only once regardless of outcome
+	a, err := s.m.pg.GetAgentByKey("worker")
+	if err != nil || a == nil {
+		return
+	}
+	tmpl := agent.BuiltinPromptSeeds()["worker"]
+	if tmpl == "" {
+		return
+	}
+	if cur, err := s.m.pg.CurrentPrompt(a.ID); err == nil && cur == tmpl {
+		return // fresh DB: the latest default is already stored
+	}
+	if _, err := s.m.pg.ResetPromptToDefault(a.ID, tmpl); err != nil {
+		log.Printf("[prompts] failed to refresh worker prompt to the refined severity card: %v", err)
+		return
+	}
+	log.Printf("[prompts] worker prompt: appended a new default version (pure config is not a finding; a control-off value is a lead)")
+}
+
+// reseedSeverityPromptV3 refreshes the stored worker prompt once more, for the
+// published-by-design rule. A roster of names from a 助学金 / 发展对象 / 校友名录
+// 公示 was being rated High on the weak-identity-plus-scale upgrade, even though
+// those pages are required to be public and reading them anonymously is not a
+// leak at all. The rule makes the agent check whether the site publishes the
+// document itself before it rates anything.
+func (s *Server) reseedSeverityPromptV3() {
+	const flag = "severity_prompt_v3"
+	if v, _, _ := s.m.pg.GetSetting(flag); v == "true" {
+		return
+	}
+	defer func() { _ = s.m.pg.SetSetting(flag, "true") }() // attempt only once regardless of outcome
+	a, err := s.m.pg.GetAgentByKey("worker")
+	if err != nil || a == nil {
+		return
+	}
+	tmpl := agent.BuiltinPromptSeeds()["worker"]
+	if tmpl == "" {
+		return
+	}
+	if cur, err := s.m.pg.CurrentPrompt(a.ID); err == nil && cur == tmpl {
+		return // fresh DB: the latest default is already stored
+	}
+	if _, err := s.m.pg.ResetPromptToDefault(a.ID, tmpl); err != nil {
+		log.Printf("[prompts] failed to refresh worker prompt to the published-by-design rule: %v", err)
+		return
+	}
+	log.Printf("[prompts] worker prompt: appended a new default version (published-by-design content is not a finding)")
+}
+
+// reseedSeverityPromptV4 refreshes the stored worker prompt once more, for the
+// key-must-open-door rule. A hardcoded AES key on a CAS login page was reported
+// as a finding and left there: nobody decrypted a captured password with it, so
+// the report stopped at "the key is readable" while the account takeover it
+// enables was never attempted. The rule requires at least one concrete use of
+// any credential, key or token before it is reported.
+func (s *Server) reseedSeverityPromptV4() {
+	const flag = "severity_prompt_v4"
+	if v, _, _ := s.m.pg.GetSetting(flag); v == "true" {
+		return
+	}
+	defer func() { _ = s.m.pg.SetSetting(flag, "true") }() // attempt only once regardless of outcome
+	a, err := s.m.pg.GetAgentByKey("worker")
+	if err != nil || a == nil {
+		return
+	}
+	tmpl := agent.BuiltinPromptSeeds()["worker"]
+	if tmpl == "" {
+		return
+	}
+	if cur, err := s.m.pg.CurrentPrompt(a.ID); err == nil && cur == tmpl {
+		return // fresh DB: the latest default is already stored
+	}
+	if _, err := s.m.pg.ResetPromptToDefault(a.ID, tmpl); err != nil {
+		log.Printf("[prompts] failed to refresh worker prompt to the key-must-open-door rule: %v", err)
+		return
+	}
+	log.Printf("[prompts] worker prompt: appended a new default version (a key read is only worth what it opens)")
 }
 
 // reporterToolCallMessage must unconditionally require reading get_finding_traffic once before writing the report.
