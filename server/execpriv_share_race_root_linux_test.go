@@ -108,8 +108,12 @@ func TestShareWithExecGroupCannotChmodOutsideAsRoot(t *testing.T) {
 }
 
 // A hard link is an alias for an inode outside the run directory. Sharing it
-// would change that outside inode even though the walk never follows a symlink.
-func TestShareWithExecGroupRejectsHardLinkAsRoot(t *testing.T) {
+// would change that outside inode even though the walk never follows a symlink,
+// so the walk must leave it alone. It must not abort the whole share pass over
+// it either: an agent that unpacked .deb archives into its run directory leaves
+// such links behind, and failing there kept the entire server from starting
+// (the panel answered 502 while ARTEX crash-looped on PrepareExecPrivilege).
+func TestShareWithExecGroupSkipsHardLinkAsRoot(t *testing.T) {
 	if os.Geteuid() != 0 {
 		t.Skip("needs root")
 	}
@@ -125,8 +129,8 @@ func TestShareWithExecGroupRejectsHardLinkAsRoot(t *testing.T) {
 	if err := os.Link(secret, filepath.Join(run, "alias")); err != nil {
 		t.Fatal(err)
 	}
-	if err := shareWithExecGroup(run, DefaultExecGID); err == nil {
-		t.Fatal("shared an inode with a hard link outside the run directory")
+	if err := shareWithExecGroup(run, DefaultExecGID); err != nil {
+		t.Fatalf("one hard link must not fail the whole share pass: %v", err)
 	}
 	fi, err := os.Stat(secret)
 	if err != nil {

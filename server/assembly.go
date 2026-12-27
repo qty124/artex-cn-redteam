@@ -199,6 +199,17 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func(context.Context
 			extra = append(extra, meterSkillTool(reg.Tool(), pg, reg, a.Key, agent.RunInfoFrom(ctx)))
 		}
 
+		// Scanner wrappers (nuclei, sqlmap, ffuf, dalfox, httpx, katana, naabu,
+		// subfinder, dnsx, nmap, gobuster) for the executing agents. They are host
+		// tools, deliberately outside BuiltinToolSeeds: a scanner connects to its
+		// target, so the target gate has to read it, and the domain-tool contract
+		// requires the opposite. As host tools they have no tools-table row, so
+		// ToolResolve passes them through and the gate scans their input like any
+		// unknown tool.
+		if agentKey == "worker" || agentKey == "pentest" {
+			extra = append(extra, (&agent.ToolSet{}).ScannerTools()...)
+		}
+
 		// host tools (traffic / orchestration / custom) — added to every agent's base;
 		// ToolResolve then keeps them only for agents the tool is bound to. Custom
 		// tools flagged deferred contribute their names to the deferred wiring so
