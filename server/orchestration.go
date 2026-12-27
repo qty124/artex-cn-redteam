@@ -660,6 +660,8 @@ func (s *Server) seedOrchestrationTools() {
 	s.reseedSeverityPromptV2()      // worker prompt: pure config is not a finding; control-off values are leads (one-time)
 	s.reseedSeverityPromptV3()      // worker prompt: published-by-design rosters are not findings (one-time)
 	s.reseedSeverityPromptV4()      // worker prompt: a key read must be used before it is reported (one-time)
+	s.reseedToolingPrompt()          // worker prompt: installed scanners and chains skills are named (one-time)
+	s.reseedBashPrompt()             // worker prompt: scanners are shell binaries, run them with Bash (one-time)
 	s.seedReporterAgent()             // seeds the "report writer" agent + tool bindings + finding trigger (one-time)
 	s.upgradeReporterTriggerMessage() // backfill migration for old DBs: makes the reporter send evidence_version back (one-time)
 	s.seedFindingTrafficTools()       // adds optional evidence params and read-only evidence tools, preserving user config
@@ -1153,6 +1155,66 @@ func (s *Server) reseedSeverityPromptV4() {
 		return
 	}
 	log.Printf("[prompts] worker prompt: appended a new default version (a key read is only worth what it opens)")
+}
+
+// reseedToolingPrompt refreshes the stored worker prompt once more, for the
+// tooling block. The host now carries a full scanner set (nuclei with 14k
+// templates, httpx, katana, naabu, subfinder, dnsx, ffuf, dalfox, sqlmap,
+// gobuster, gospider, feroxbuster, nmap) and the chains-* decision skills, but
+// the agent was not told either existed: it kept hand-rolling curl and never
+// opened a chain. Naming them in the prompt is what turns installed tooling
+// into work actually done.
+func (s *Server) reseedToolingPrompt() {
+	const flag = "tooling_prompt_v1"
+	if v, _, _ := s.m.pg.GetSetting(flag); v == "true" {
+		return
+	}
+	defer func() { _ = s.m.pg.SetSetting(flag, "true") }() // attempt only once regardless of outcome
+	a, err := s.m.pg.GetAgentByKey("worker")
+	if err != nil || a == nil {
+		return
+	}
+	tmpl := agent.BuiltinPromptSeeds()["worker"]
+	if tmpl == "" {
+		return
+	}
+	if cur, err := s.m.pg.CurrentPrompt(a.ID); err == nil && cur == tmpl {
+		return // fresh DB: the latest default is already stored
+	}
+	if _, err := s.m.pg.ResetPromptToDefault(a.ID, tmpl); err != nil {
+		log.Printf("[prompts] failed to refresh worker prompt to the tooling block: %v", err)
+		return
+	}
+	log.Printf("[prompts] worker prompt: appended a new default version (installed scanners + chains skills)")
+}
+
+// reseedBashPrompt refreshes the stored worker prompt once more, for the Bash
+// instruction. The tooling block named the scanners but not how to reach them:
+// they are shell binaries, and the agent kept working through list_facts and
+// node_detail (16,117 built-in calls against 92 Bash calls in a week) because
+// nothing said the target is only ever touched by a command.
+func (s *Server) reseedBashPrompt() {
+	const flag = "bash_prompt_v1"
+	if v, _, _ := s.m.pg.GetSetting(flag); v == "true" {
+		return
+	}
+	defer func() { _ = s.m.pg.SetSetting(flag, "true") }() // attempt only once regardless of outcome
+	a, err := s.m.pg.GetAgentByKey("worker")
+	if err != nil || a == nil {
+		return
+	}
+	tmpl := agent.BuiltinPromptSeeds()["worker"]
+	if tmpl == "" {
+		return
+	}
+	if cur, err := s.m.pg.CurrentPrompt(a.ID); err == nil && cur == tmpl {
+		return // fresh DB: the latest default is already stored
+	}
+	if _, err := s.m.pg.ResetPromptToDefault(a.ID, tmpl); err != nil {
+		log.Printf("[prompts] failed to refresh worker prompt to the Bash instruction: %v", err)
+		return
+	}
+	log.Printf("[prompts] worker prompt: appended a new default version (scanners run through Bash)")
 }
 
 // reporterToolCallMessage must unconditionally require reading get_finding_traffic once before writing the report.
