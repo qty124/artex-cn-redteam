@@ -195,29 +195,35 @@ func TestPermissionMigrationInvalidationAsRoot(t *testing.T) {
 	}
 }
 
-func TestPermissionMigrationFailureCannotLeaveCompletionAsRoot(t *testing.T) {
+// A hard link inside the run directory that aliases an inode outside it cannot
+// be shared: chgrp would change that outside inode. The walk skips such a file
+// and finishes the rest of the migration. It used to fail the whole pass, which
+// meant one agent leaving a .deb-extracted tree in its run directory kept the
+// server crash-looping on PrepareExecPrivilege and the panel answering 502.
+func TestPermissionMigrationSkipsHardLinkAsRoot(t *testing.T) {
 	f, file := permissionFixture(t)
 	alias := filepath.Join(f.work, "hardlink")
 	if err := os.Link(f.secret, alias); err != nil {
 		t.Fatal(err)
 	}
-	if err := shareRunDirs(f.data, DefaultExecUID, DefaultExecGID); err == nil {
-		t.Fatal("migration accepted a hard link")
-	}
-	entries, err := os.ReadDir(filepath.Join(f.data, execPermissionCacheDir))
-	if err != nil || len(entries) != 0 {
-		t.Fatalf("failed migration retained completion: %v, %v", entries, err)
-	}
-	if err := os.Remove(alias); err != nil {
-		t.Fatal(err)
-	}
 	if err := shareRunDirs(f.data, DefaultExecUID, DefaultExecGID); err != nil {
+		t.Fatalf("one hard link must not fail the migration: %v", err)
+	}
+	// The outside inode must come through untouched.
+	fi, err := os.Stat(f.secret)
+	if err != nil {
 		t.Fatal(err)
 	}
+	if fi.Mode().Perm() != 0o600 || fi.Sys().(*syscall.Stat_t).Gid != 0 {
+		t.Fatalf("the outside inode was shared: mode %v gid %d", fi.Mode().Perm(), fi.Sys().(*syscall.Stat_t).Gid)
+	}
+	// Everything else is still shared, so the migration really did complete.
 	assertSharedPermissionFile(t, file, DefaultExecGID)
-	fi, err := os.Stat(f.secret)
-	if err != nil || fi.Mode().Perm() != 0o600 {
-		t.Fatalf("secret permissions changed: %v, %v", fi, err)
+	// And the completion record is written, so the skipped file is not retried
+	// on every later walk.
+	entries, err := os.ReadDir(filepath.Join(f.data, execPermissionCacheDir))
+	if err != nil || len(entries) == 0 {
+		t.Fatalf("completed migration must retain its completion record: %v, %v", entries, err)
 	}
 }
 
